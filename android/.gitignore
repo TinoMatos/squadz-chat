@@ -1,0 +1,8 @@
+.gradle/
+build/
+app/build/
+local.properties
+# a chave de assinatura NÃO vai pro Git: guarde uma cópia em lugar seguro
+keystore/
+*.apk
+*.aab

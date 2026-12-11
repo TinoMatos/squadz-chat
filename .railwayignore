@@ -1,0 +1,12 @@
+node_modules/
+data/
+cert/
+desktop/
+android/
+logo-opcoes/
+images.jpg
+test/
+# o .gitignore tira o instalador do Git, mas o site precisa dele em /download
+!downloads/Squadz-Setup.exe
+!downloads/Squadz.apk
+prints-loja/

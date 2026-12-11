@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>Compartilhar tela</title>
+  <style>
+    body { margin: 0; padding: 16px; background: #313338; color: #dbdee1; font-family: "Segoe UI", system-ui, sans-serif; }
+    h1 { margin: 0 0 4px; font-size: 18px; }
+    p { margin: 0 0 16px; color: #949ba4; font-size: 14px; }
+    h2 { font-size: 12px; text-transform: uppercase; color: #949ba4; margin: 16px 0 8px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+    button {
+      background: #2b2d31; border: 2px solid transparent; border-radius: 8px; padding: 8px; color: inherit;
+      font: inherit; cursor: pointer; text-align: left;
+    }
+    button:hover, button:focus-visible { border-color: #5865f2; outline: none; }
+    img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 4px; display: block; }
+    span { display: block; margin-top: 6px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cancel { position: fixed; top: 16px; right: 16px; background: #404249; padding: 6px 14px; }
+  </style>
+</head>
+<body>
+  <h1>Compartilhar tela</h1>
+  <p>Escolha o que os outros vão ver</p>
+  <button class="cancel" id="cancel">Cancelar</button>
+  <h2>Telas</h2>
+  <div class="grid" id="screens"></div>
+  <h2>Janelas</h2>
+  <div class="grid" id="windows"></div>
+  <script>
+    document.getElementById('cancel').onclick = () => window.close();
+    document.addEventListener('keydown', (e) => e.key === 'Escape' && window.close());
+    window.picker.sources().then((sources) => {
+      for (const s of sources) {
+        const btn = document.createElement('button');
+        const img = document.createElement('img');
+        img.src = s.thumb;
+        const name = document.createElement('span');
+        name.textContent = s.name;
+        btn.append(img, name);
+        btn.onclick = () => window.picker.choose(s.id);
+        document.getElementById(s.id.startsWith('screen:') ? 'screens' : 'windows').appendChild(btn);
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+node_modules/
+data/
+cert/
+desktop/node_modules/
+desktop/dist/
+downloads/*.exe
+logo-opcoes/
+.bak*
+*.log
+.DS_Store
+test/ui/*.png
+.env
+.env.*
+desktop/app-audio.exe
+desktop/ptt-hook.exe
+downloads/*.apk

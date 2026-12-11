@@ -1,0 +1,56 @@
+// App Android do Squadz: uma Trusted Web Activity que abre o site em tela cheia pelo Chrome,
+// como o Electron faz no Windows. Publicar o site atualiza o app; só mexa aqui para trocar
+// ícone, nome ou endereço (e aí suba versionCode/versionName).
+plugins { id 'com.android.application' }
+
+def keystoreProps = new Properties()
+def keystoreFile = rootProject.file('keystore/keystore.properties')
+if (keystoreFile.exists()) keystoreFile.withInputStream { keystoreProps.load(it) }
+
+android {
+    namespace 'br.com.squadzgg.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'br.com.squadzgg.app'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+
+        def host = 'www.squadzgg.com.br'
+        manifestPlaceholders = [
+            hostName: host,
+            defaultUrl: "https://${host}/",
+            launcherName: 'Squadz',
+            assetStatements: '[{ "relation": ["delegate_permission/common.handle_all_urls"], "target": { "namespace": "web", "site": "https://' + host + '" } }]',
+        ]
+    }
+
+    signingConfigs {
+        release {
+            if (keystoreProps['storeFile']) {
+                storeFile rootProject.file('keystore/' + keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}

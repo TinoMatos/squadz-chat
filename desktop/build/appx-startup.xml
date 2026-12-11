@@ -1,0 +1,4 @@
+
+        <desktop:Extension Category="windows.startupTask" Executable="app\Squadz.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="SquadzStartup" Enabled="false" DisplayName="Squadz" />
+        </desktop:Extension>

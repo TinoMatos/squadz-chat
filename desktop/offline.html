@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>Squadz</title>
+  <style>
+    body {
+      margin: 0; height: 100vh; display: grid; place-items: center; text-align: center;
+      background: #313338; color: #dbdee1; font-family: "Segoe UI", system-ui, sans-serif;
+    }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { color: #949ba4; margin: 0 0 20px; }
+    button { background: #5865f2; color: #fff; border: 0; border-radius: 4px; padding: 10px 24px; font: inherit; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div>
+    <h1>Não foi possível conectar</h1>
+    <p>Verifique sua internet ou tente de novo em alguns instantes.</p>
+    <button id="retry">Tentar novamente</button>
+  </div>
+  <script>
+    const url = new URLSearchParams(location.search).get('url');
+    document.getElementById('retry').onclick = () => (location.href = url);
+  </script>
+</body>
+</html>

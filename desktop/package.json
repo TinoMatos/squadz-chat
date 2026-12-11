@@ -1,0 +1,67 @@
+{
+  "name": "azilado-chat-desktop",
+  "productName": "Squadz",
+  "version": "1.7.1",
+  "description": "Squadz para Windows",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "build:audio": "%WINDIR%/Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /optimize /target:exe /out:app-audio.exe app-audio.cs && %WINDIR%/Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /optimize /target:exe /out:ptt-hook.exe ptt-hook.cs",
+    "dist:store": "npm run build:audio && electron-builder --win appx",
+    "dist": "npm run build:audio && electron-builder --win && node -e \"const fs=require('fs');const v=require('./package.json').version;fs.mkdirSync('../downloads',{recursive:true});fs.copyFileSync('dist/Squadz-Setup-'+v+'.exe','../downloads/Squadz-Setup.exe');fs.writeFileSync('../downloads/version.txt',v)\""
+  },
+  "devDependencies": {
+    "electron": "^44.10.0",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.azilado.chat",
+    "productName": "Squadz",
+    "files": [
+      "main.js",
+      "preload.js",
+      "picker-preload.js",
+      "picker.html",
+      "offline.html",
+      "icon.png"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "icon.png"
+    },
+    "appx": {
+      "identityName": "TinoMatos.Squadz",
+      "publisher": "CN=FE8F9AD8-08BF-4CFA-8B92-51F875BCC783",
+      "publisherDisplayName": "Tino Matos",
+      "displayName": "Squadz",
+      "applicationId": "Squadz",
+      "backgroundColor": "transparent",
+      "languages": [
+        "pt-BR"
+      ],
+      "artifactName": "Squadz-Store-${version}.${ext}",
+      "customExtensionsPath": "build/appx-startup.xml"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Squadz",
+      "artifactName": "Squadz-Setup-${version}.${ext}"
+    },
+    "extraResources": [
+      {
+        "from": "app-audio.exe",
+        "to": "app-audio.exe"
+      },
+      {
+        "from": "ptt-hook.exe",
+        "to": "ptt-hook.exe"
+      }
+    ]
+  }
+}
