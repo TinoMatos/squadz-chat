@@ -49,6 +49,15 @@ const stub = http.createServer(async (req, res) => {
     if (id === 'caiuxxxxxxx') { res.statusCode = 500; return res.end('erro'); }
     return res.end(JSON.stringify({ title: id === 'xssxxxxxxxx' ? '<img src=x onerror=alert(1)>' : 'Música ' + id }));
   }
+  if (url.pathname === '/playlist') {
+    if (url.searchParams.get('key') !== 'chave-teste') { res.statusCode = 400; return res.end('{}'); }
+    const lista = url.searchParams.get('playlistId');
+    const item = (id, title, privacyStatus = 'public') => ({ snippet: { title, resourceId: { videoId: id } }, status: { privacyStatus } });
+    if (lista === 'PLnaoexistexx') { res.statusCode = 404; return res.end('{}'); }
+    if (lista === 'PLvaziaxxxxxx') return res.end(JSON.stringify({ items: [], pageInfo: { totalResults: 0 } }));
+    if (lista === 'PLmistaxxxxxx') return res.end(JSON.stringify({ pageInfo: { totalResults: 4 }, items: [item(idDe(301), 'Boa 1'), item(idDe(302), 'Private video', 'private'), item(idDe(303), 'Deleted video'), item(idDe(304), 'Rock &amp; Roll')] }));
+    return res.end(JSON.stringify({ pageInfo: { totalResults: 60 }, items: Array.from({ length: 50 }, (_, i) => item(idDe(400 + i), 'Faixa ' + i)) }));
+  }
   buscas++;
   if (url.searchParams.get('key') !== 'chave-teste') { res.statusCode = 400; return res.end('{}'); }
   const q = url.searchParams.get('q');
@@ -69,7 +78,7 @@ async function espera(url) {
 
 async function main() {
   await new Promise((r) => stub.listen(STUB_PORT, '127.0.0.1', r));
-  const server = sobe(PORT, DATA, { YOUTUBE_API_KEY: 'chave-teste', YT_SEARCH_URL: `http://127.0.0.1:${STUB_PORT}/search`, CF_ACCOUNT_ID: 'conta', CF_AI_TOKEN: 'token-ia', CF_AI_URL: `http://127.0.0.1:${STUB_PORT}/ai` });
+  const server = sobe(PORT, DATA, { YOUTUBE_API_KEY: 'chave-teste', YT_SEARCH_URL: `http://127.0.0.1:${STUB_PORT}/search`, YT_PLAYLIST_URL: `http://127.0.0.1:${STUB_PORT}/playlist`, CF_ACCOUNT_ID: 'conta', CF_AI_TOKEN: 'token-ia', CF_AI_URL: `http://127.0.0.1:${STUB_PORT}/ai` });
   const semChave = sobe(PORT_SEM_CHAVE, DATA2, { YOUTUBE_API_KEY: '' });
   await espera(URL_S);
   await espera(`http://127.0.0.1:${PORT_SEM_CHAVE}`);
@@ -208,6 +217,31 @@ async function main() {
     ok(s?.current === null && s.queue.length === 0, 'parar acaba a música e limpa a fila', JSON.stringify(s));
     const fimFila = await emit(A, 'music-skip', {});
     ok(fimFila.ok, 'pular sem música não dá erro');
+
+    // ---- playlist inteira ----
+    const pl = (id) => 'https://www.youtube.com/playlist?list=' + id;
+    await wait(31000); // limite de pedidos: 5 por 30 s, e o bob já gastou os dele
+    ok(/Mix/.test((await emit(B, 'music-request', { query: pl('RDEMabcdefghij') })).error || ''), 'Mix do YouTube explica que não dá');
+    ok(/Não achei/.test((await emit(B, 'music-request', { query: pl('PLnaoexistexx') })).error || ''), 'playlist que não existe vira mensagem clara');
+    ok(/não tem vídeos/.test((await emit(B, 'music-request', { query: pl('PLvaziaxxxxxx') })).error || ''), 'playlist vazia vira mensagem clara');
+    ok(/vídeo do YouTube/i.test((await emit(B, 'music-request', { query: 'https://www.youtube.com/channel/abc' })).error || ''), 'link que não é de vídeo nem de playlist continua barrado');
+    vaiB = once(B, 'music-state');
+    const rm = await emit(A, 'music-request', { query: pl('PLmistaxxxxxx') });
+    s = await vaiB;
+    ok(rm.ok && rm.count === 2, 'pula vídeo privado e apagado', JSON.stringify(rm));
+    ok(s?.current?.videoId === idDe(301) && s.queue.length === 1 && s.queue[0].videoId === idDe(304) && s.queue[0].title === 'Rock & Roll', 'a primeira toca e o resto vai para a fila, na ordem', JSON.stringify(s));
+    ok(s?.note?.includes('playlist'), 'o bot avisa que foi uma playlist');
+    await emit(A, 'music-stop');
+    vaiB = once(B, 'music-state');
+    const rg = await emit(A, 'music-request', { query: pl('PLcheiaxxxxxx') });
+    s = await vaiB;
+    ok(rg.ok && rg.count === 50 && s?.queue.length === 49, 'playlist grande entra até o limite da fila', JSON.stringify(rg));
+    ok(s?.note?.includes('10 ficaram de fora'), 'o aviso diz quantas ficaram de fora', s?.note);
+    await emit(A, 'music-stop');
+    vaiB = once(B, 'music-state');
+    await emit(A, 'music-request', { query: 'https://www.youtube.com/watch?v=' + idDe(9) + '&list=PLmistaxxxxxx' });
+    ok((await vaiB)?.current?.videoId === idDe(9), 'link de vídeo com &list= toca só o vídeo');
+    await emit(A, 'music-stop');
 
     // ---- trocar de sala não leva a música junto, e sair não derruba a fila dos outros ----
     await wait(100);

@@ -229,7 +229,7 @@ const q = {
     SELECT * FROM (
       SELECT m.id, m.text, m.image, m.time, m.edited_at AS editedAt, m.reply_to AS replyTo,
              u.id AS userId, u.username AS author, u.color, u.avatar,
-             ru.username AS replyAuthor, substr(r.text, 1, 120) AS replyText, r.image AS replyImage
+             ru.username AS replyAuthor, r.user_id AS replyUserId, substr(r.text, 1, 120) AS replyText, r.image AS replyImage
       FROM messages m JOIN users u ON u.id = m.user_id
       LEFT JOIN messages r ON r.id = m.reply_to
       LEFT JOIN users ru ON ru.id = r.user_id
@@ -254,7 +254,7 @@ const q = {
     SELECT * FROM (
       SELECT m.id, m.text, m.image, m.time, m.edited_at AS editedAt, m.reply_to AS replyTo,
              u.id AS userId, u.username AS author, u.color, u.avatar,
-             ru.username AS replyAuthor, substr(r.text, 1, 120) AS replyText, r.image AS replyImage
+             ru.username AS replyAuthor, r.user_id AS replyUserId, substr(r.text, 1, 120) AS replyText, r.image AS replyImage
       FROM messages m JOIN users u ON u.id = m.user_id
       LEFT JOIN messages r ON r.id = m.reply_to
       LEFT JOIN users ru ON ru.id = r.user_id
@@ -486,8 +486,32 @@ function serverIdsFor(userId) {
   return ids;
 }
 
-// quem não tem servidor em comum não fica sabendo que o outro existe
+// ---------- pares separados ----------
+// Duas contas que não podem se ver: nem na lista de pessoas, nem na voz, nem nas transmissões, nem nas mensagens.
+// Vem da variável PARES_SEPARADOS ("nomeA:nomeB,nomeC:nomeD"), guardada por id no banco para valer mesmo se alguém
+// trocar de nome. Só o servidor decide; o app dos dois não sabe que isso existe.
+db.exec('CREATE TABLE IF NOT EXISTS separados (a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b))');
+const separados = new Map(); // userId -> Set de userIds que ele não enxerga
+function loadSeparados() {
+  separados.clear();
+  for (const par of String(process.env.PARES_SEPARADOS || '').split(',')) {
+    const [na, nb] = par.split(':').map((n) => n.trim());
+    if (!na || !nb) continue;
+    const ua = q.userByName.get(na), ub = q.userByName.get(nb);
+    if (ua && ub && ua.id !== ub.id) db.prepare('INSERT OR IGNORE INTO separados (a, b) VALUES (?, ?)').run(Math.min(ua.id, ub.id), Math.max(ua.id, ub.id));
+    else console.error('[separados] não achei as duas contas:', na, nb);
+  }
+  for (const { a, b } of db.prepare('SELECT a, b FROM separados').all()) {
+    (separados.get(a) || separados.set(a, new Set()).get(a)).add(b);
+    (separados.get(b) || separados.set(b, new Set()).get(b)).add(a);
+  }
+}
+loadSeparados();
+const hidden = (a, b) => a !== b && !!separados.get(a)?.has(b);
+
+// quem não tem servidor em comum não fica sabendo que o outro existe (nem quem foi separado de você)
 function shareServer(a, b) {
+  if (hidden(a, b)) return false;
   const mine = serverIdsFor(a);
   return [...serverIdsFor(b)].some((id) => mine.has(id));
 }
@@ -587,20 +611,44 @@ function withReactions(list) {
 const historyFor = (channel) => withReactions(q.history.all(String(channel), HISTORY_LIMIT));
 
 // "more": veio a página cheia, então pode haver mensagens mais antigas
-function historyPayload(channel) {
-  const messages = historyFor(channel);
+function historyPayload(channel, viewerId = null) {
+  const messages = viewerId === null ? historyFor(channel) : visibleMessages(viewerId, historyFor(channel));
   return { channel, messages, more: messages.length >= HISTORY_LIMIT };
 }
 const HISTORY_PAGE = 50;
 
-// quem recebe o que acontece num canal: a sala dele, ou as duas pessoas de uma conversa privada
-function emitChannel(channel, event, payload) {
-  let target = io;
+// manda para quem está numa sala, menos para quem não pode ver 'fromUserId' (par separado)
+function emitRoomUnlessHidden(room, fromUserId, event, payload, except = null) {
+  for (const sid of io.sockets.adapter.rooms.get(room) || []) {
+    if (sid === except) continue;
+    const viewer = users.get(sid);
+    if (viewer && hidden(viewer.userId, fromUserId)) continue;
+    io.to(sid).emit(event, payload);
+  }
+}
+
+// o que a pessoa que olha pode ver numa lista de reações / num histórico (par separado some)
+const visibleReactions = (viewerId, reactions) => reactions
+  .map((r) => ({ ...r, userIds: r.userIds.filter((id) => !hidden(viewerId, id)) })).filter((r) => r.userIds.length);
+function visibleMessages(viewerId, list) {
+  if (!separados.get(viewerId)?.size) return list;
+  return list.filter((m) => !hidden(viewerId, m.userId)).map((m) => {
+    const out = { ...m, reactions: visibleReactions(viewerId, m.reactions || []) };
+    if (hidden(viewerId, m.replyUserId)) Object.assign(out, { replyTo: null, replyAuthor: null, replyText: null, replyImage: null });
+    return out;
+  });
+}
+
+// quem recebe o que acontece num canal: a sala dele, ou as duas pessoas de uma conversa privada.
+// authorId = quem causou o aviso: o par separado dele não recebe
+function emitChannel(channel, event, payload, authorId = null) {
   if (isDm(String(channel))) {
     const [, a, b] = String(channel).split(':');
-    target = target.to('user:' + a).to('user:' + b);
-  } else target = target.to('text:' + channel);
-  target.emit(event, payload);
+    if (hidden(Number(a), Number(b))) return;
+    return io.to('user:' + a).to('user:' + b).emit(event, payload);
+  }
+  if (authorId === null || !separados.size) return io.to('text:' + channel).emit(event, payload);
+  emitRoomUnlessHidden('text:' + channel, authorId, event, payload);
 }
 
 // pode usar este canal? (conversa privada: só as duas pessoas; sala: só quem ainda é membro do servidor,
@@ -608,7 +656,7 @@ function emitChannel(channel, event, payload) {
 function canUseChannel(userId, channel) {
   if (isDm(String(channel))) {
     const [, a, b] = String(channel).split(':');
-    return Number(a) === userId || Number(b) === userId;
+    return (Number(a) === userId || Number(b) === userId) && !hidden(Number(a), Number(b));
   }
   const c = q.channel.get(Number(channel));
   return !!c && c.type === 'text' && !!roleIn(userId, c.server_id);
@@ -632,6 +680,7 @@ function guideContent() {
     ],
     commands: [
       [canSearch ? '/tocar nome ou link' : '/tocar link', 'pede uma música (também vale /play, /p ou /pedir)'],
+      ...(canSearch ? [['/tocar link-da-playlist', 'põe a playlist inteira na fila (até 50 músicas; precisa ser pública ou não listada, Mix não vale)']] : []),
       ['/pular', 'passa para a próxima'],
       ['/pausar', 'pausa para a sala toda'],
       ['/continuar', 'volta a tocar'],
@@ -732,7 +781,7 @@ function pingOthers(sender, channelId, text) {
   if (!c) return;
   const mentioned = mentionedIds(text, c.server_id);
   for (const [sid, other] of users) {
-    if (other.userId === sender.userId || other.textChannel === channelId) continue;
+    if (other.userId === sender.userId || other.textChannel === channelId || hidden(other.userId, sender.userId)) continue;
     if (!roleIn(other.userId, c.server_id)) continue;
     const mention = mentioned.has(other.userId);
     io.to(sid).emit('channel-ping', {
@@ -775,7 +824,7 @@ function dmList(userId) {
     const [, a, b] = m.channel.split(':').map(Number);
     if (a !== userId && b !== userId) return [];
     const other = q.userById.get(a === userId ? b : a);
-    if (!other) return [];
+    if (!other || hidden(userId, other.id)) return [];
     return [{ userId: other.id, name: other.username, color: other.color, avatar: other.avatar, lastTime: m.time, lastAuthor: m.user_id }];
   });
 }
@@ -961,9 +1010,9 @@ function broadcastState() {
   const offline = offlineList(online).map(withMain);
   for (const [id, u] of users) {
     const mine = serversOf.get(u.userId) || new Set();
-    const sees = (row) => row.id === u.userId || [...(serversOf.get(row.id) || [])].some((s) => mine.has(s));
+    const sees = (row) => row.id === u.userId || (!hidden(u.userId, row.id) && [...(serversOf.get(row.id) || [])].some((s) => mine.has(s)));
     io.to(id).emit('voice-state', Object.fromEntries(
-      voiceChannels.filter((c) => mine.has(c.server_id)).map((c) => [c.id, state[c.id]])));
+      voiceChannels.filter((c) => mine.has(c.server_id)).map((c) => [c.id, state[c.id].filter((p) => !hidden(u.userId, p.userId))])));
     io.to(id).emit('online', online.filter(sees));
     io.to(id).emit('offline', offline.filter(sees));
   }
@@ -1034,6 +1083,7 @@ const MUSIC_QUEUE_MAX = 50;
 const MUSIC_EMPTY_GRACE_MS = 60 * 1000; // sala vazia guarda a fila por um tempo (a pessoa pode ter só caído)
 const YT_OEMBED_URL = process.env.YT_OEMBED_URL || 'https://www.youtube.com/oembed';
 const YT_SEARCH_URL = process.env.YT_SEARCH_URL || 'https://www.googleapis.com/youtube/v3/search';
+const YT_PLAYLIST_URL = process.env.YT_PLAYLIST_URL || 'https://www.googleapis.com/youtube/v3/playlistItems';
 const YT_TIMEOUT_MS = 5000;
 const MUSIC_NO_SEARCH = 'A busca por nome ainda não está ligada. Cole o link do YouTube.';
 
@@ -1090,6 +1140,48 @@ function youtubeIdFromText(text) {
     id = url.searchParams.get('v') || url.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/)?.[1];
   }
   return id && /^[\w-]{11}$/.test(id) ? id : null;
+}
+
+// o id de um link de playlist (youtube.com/playlist?list=...). 'mix' = Mix/rádio do YouTube (RD...), que a API não lê;
+// null = não é link de playlist. Link de vídeo com &list= continua sendo só o vídeo.
+function youtubePlaylistFromText(text) {
+  if (!/^https?:\/\//i.test(text)) return null;
+  let url;
+  try { url = new URL(text.split(/\s/)[0]); } catch { return null; }
+  const host = url.hostname.replace(/^(www|m|music)\./, '');
+  if (host !== 'youtube.com' || url.pathname !== '/playlist') return null;
+  const id = url.searchParams.get('list');
+  if (!id || !/^[\w-]{10,64}$/.test(id)) return null;
+  return /^RD/.test(id) ? 'mix' : id;
+}
+
+// vídeos de uma playlist (os 50 primeiros), pela API do YouTube. 1 unidade de cota por consulta.
+async function musicPlaylist(listId) {
+  const key = process.env.YOUTUBE_API_KEY;
+  if (!key) return { error: MUSIC_NO_SEARCH };
+  const params = new URLSearchParams({ part: 'snippet,status', maxResults: '50', playlistId: listId, key });
+  try {
+    const res = await fetch(`${YT_PLAYLIST_URL}?${params}`, { signal: AbortSignal.timeout(YT_TIMEOUT_MS) });
+    if (res.status === 404) return { error: 'Não achei essa playlist. Ela precisa ser pública ou não listada.' };
+    if (res.status === 403 || res.status === 429) return { error: 'Não consegui ler a playlist (limite de hoje ou playlist privada).' };
+    if (!res.ok) {
+      console.error('[música] playlist respondeu', res.status);
+      return { error: 'Não consegui ler a playlist agora. Tente de novo.' };
+    }
+    const data = await res.json();
+    const tracks = [];
+    for (const it of data?.items || []) {
+      const id = it?.snippet?.resourceId?.videoId;
+      const title = String(it?.snippet?.title || '');
+      if (!/^[\w-]{11}$/.test(id || '') || it?.status?.privacyStatus === 'private' || /^(Deleted|Private) video$/i.test(title)) continue;
+      tracks.push({ videoId: id, title: title.replace(/&(?:amp|lt|gt|quot|#39);/g, (e) => HTML_ENTITIES[e]).slice(0, 200) || 'Vídeo do YouTube' });
+    }
+    if (!tracks.length) return { error: 'Essa playlist não tem vídeos que possam tocar' };
+    return { tracks, total: Number(data?.pageInfo?.totalResults) || tracks.length };
+  } catch (err) {
+    console.error('[música] playlist falhou:', err.name);
+    return { error: 'Não consegui ler a playlist agora. Tente de novo.' };
+  }
 }
 
 // nome do vídeo pelo oEmbed, que não precisa de chave. O YouTube responde erro quando o vídeo não existe ou
@@ -1294,6 +1386,7 @@ io.on('connection', (socket) => {
     const { lastInsertRowid } = q.insertUser.run(username, email, hashPassword(password, salt), salt, color, role, Date.now(), ...Array(2).fill(count === 0 || !WAITING_ROOM ? 1 : 0));
     loginFailed(keys);
     const user = q.userById.get(lastInsertRowid);
+    if (process.env.PARES_SEPARADOS) loadSeparados(); // a segunda conta do par pode ter acabado de nascer
     startSession(user, newSession(user.id), cb);
   });
 
@@ -1377,7 +1470,7 @@ io.on('connection', (socket) => {
     if (u.textChannel && !isDm(u.textChannel)) socket.leave('text:' + u.textChannel);
     u.textChannel = channelId;
     socket.join('text:' + channelId);
-    socket.emit('history', c.guide ? { ...historyPayload(channelId), guide: guideContent() } : historyPayload(channelId));
+    socket.emit('history', c.guide ? { ...historyPayload(channelId, u.userId), guide: guideContent() } : historyPayload(channelId, u.userId));
   });
 
   // abre a conversa privada com outra pessoa; as mensagens enviadas depois vão para ela
@@ -1388,7 +1481,7 @@ io.on('connection', (socket) => {
     if (tooFast(u, 'open', 30, 10 * 1000)) return;
     if (u.textChannel && !isDm(u.textChannel)) socket.leave('text:' + u.textChannel);
     u.textChannel = dmKey(u.userId, other.id);
-    socket.emit('history', historyPayload(u.textChannel));
+    socket.emit('history', historyPayload(u.textChannel, u.userId));
   });
 
   socket.on('dm-list', (cb) => {
@@ -1429,7 +1522,7 @@ io.on('connection', (socket) => {
       replyTo: reply?.id ?? null, replyAuthor: reply?.author ?? null,
       replyText: reply ? reply.text.slice(0, 120) : null, replyImage: reply?.image ?? null,
     };
-    emitChannel(u.textChannel, 'message', { channel: u.textChannel, msg });
+    emitChannel(u.textChannel, 'message', { channel: u.textChannel, msg }, u.userId);
     if (!isDm(String(u.textChannel))) pingOthers(u, u.textChannel, text);
     cb({ ok: true });
   });
@@ -1454,7 +1547,7 @@ io.on('connection', (socket) => {
     if (text === m.text) return cb({ ok: true });
     const editedAt = Date.now();
     q.updateMessage.run(text, editedAt, m.id);
-    emitChannel(u.textChannel, 'message-edited', { channel: u.textChannel, id: m.id, text, editedAt });
+    emitChannel(u.textChannel, 'message-edited', { channel: u.textChannel, id: m.id, text, editedAt }, u.userId);
     cb({ ok: true });
   });
 
@@ -1469,7 +1562,7 @@ io.on('connection', (socket) => {
     q.deleteMessageReactions.run(m.id);
     q.deleteMessage.run(m.id);
     deleteUpload(m.image);
-    emitChannel(u.textChannel, 'message-deleted', { channel: u.textChannel, id: m.id });
+    emitChannel(u.textChannel, 'message-deleted', { channel: u.textChannel, id: m.id }, m.userId);
     cb({ ok: true });
   });
 
@@ -1489,7 +1582,12 @@ io.on('connection', (socket) => {
       if (!kinds.has(emoji) && kinds.size >= 20) return cb({ ok: false, error: 'Essa mensagem já tem reações demais' });
       q.addReaction.run(m.id, u.userId, emoji);
     }
-    emitChannel(u.textChannel, 'reactions', { channel: u.textChannel, id: m.id, reactions: groupReactions(q.reactionsOf.all(m.id)) });
+    const reactions = groupReactions(q.reactionsOf.all(m.id));
+    if (!separados.size) emitChannel(u.textChannel, 'reactions', { channel: u.textChannel, id: m.id, reactions });
+    else for (const sid of io.sockets.adapter.rooms.get('text:' + u.textChannel) || []) {
+      const viewer = users.get(sid);
+      if (viewer && !hidden(viewer.userId, m.userId) && !hidden(viewer.userId, u.userId)) io.to(sid).emit('reactions', { channel: u.textChannel, id: m.id, reactions: visibleReactions(viewer.userId, reactions) });
+    }
     cb({ ok: true });
   });
 
@@ -1504,7 +1602,7 @@ io.on('connection', (socket) => {
     if (isDm(String(u.textChannel))) {
       const [, a, b] = String(u.textChannel).split(':');
       socket.to('user:' + (Number(a) === u.userId ? b : a)).emit('typing', payload);
-    } else socket.to('text:' + u.textChannel).emit('typing', payload);
+    } else emitRoomUnlessHidden('text:' + u.textChannel, u.userId, 'typing', payload, socket.id);
   });
 
   // busca no canal que está aberto
@@ -1516,7 +1614,7 @@ io.on('connection', (socket) => {
     u.lastSearch = now;
     query = String(query || '').trim().slice(0, 100);
     if (query.length < 2) return cb({ ok: true, results: [] });
-    cb({ ok: true, results: q.searchMessages.all(String(u.textChannel), likePattern(query)) });
+    cb({ ok: true, results: q.searchMessages.all(String(u.textChannel), likePattern(query)).filter((m) => !hidden(u.userId, m.userId)) });
   });
 
   // avatar: { type, data } para trocar a foto, null para remover, ausente para manter
@@ -1597,7 +1695,9 @@ io.on('connection', (socket) => {
     const target = Number.isInteger(userId) && q.userById.get(userId);
     if (!target) return cb({ ok: false });
     if (target.id === u.userId) return cb({ ok: false, error: 'Troque a sua senha em Editar perfil' });
-    const password = crypto.randomBytes(6).toString('base64url');
+    // sem letras que se confundem ao digitar olhando (l/I/1, O/0, -/_): a pessoa costuma copiar à mão
+    const ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const password = Array.from({ length: 10 }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
     setPassword(target.id, password);
     q.deleteUserSessions.run(target.id);
     endSessions(target.id);
@@ -1639,8 +1739,8 @@ io.on('connection', (socket) => {
     if (!u || typeof cb !== 'function') return;
     if (!u.textChannel || !Number.isInteger(before) || !canUseChannel(u.userId, u.textChannel)) return cb({ ok: false });
     if (tooFast(u, 'older', 10, 5 * 1000)) return cb({ ok: false });
-    const messages = withReactions(q.historyBefore.all(String(u.textChannel), before, HISTORY_PAGE));
-    cb({ ok: true, messages, more: messages.length >= HISTORY_PAGE });
+    const page = withReactions(q.historyBefore.all(String(u.textChannel), before, HISTORY_PAGE));
+    cb({ ok: true, messages: visibleMessages(u.userId, page), more: page.length >= HISTORY_PAGE });
   });
 
   socket.on('mod-log', ({ serverId } = {}, cb) => {
@@ -1935,11 +2035,11 @@ io.on('connection', (socket) => {
       old.emit('voice-elsewhere');
     }
     const room = 'voice:' + channelId;
-    const peers = [...(io.sockets.adapter.rooms.get(room) || [])];
+    const peers = [...(io.sockets.adapter.rooms.get(room) || [])].filter((sid) => !hidden(u.userId, users.get(sid)?.userId));
     socket.join(room);
     u.voiceChannel = channelId;
     u.lastActive = Date.now();
-    socket.to(room).emit('peer-joined', socket.id);
+    emitRoomUnlessHidden(room, u.userId, 'peer-joined', socket.id, socket.id);
     cb(peers);
     broadcastState();
     if (musicRooms.has(channelId)) socket.emit('music-state', musicPayload(channelId));
@@ -1978,7 +2078,7 @@ io.on('connection', (socket) => {
     // o cliente só avisa quando começa ou para de falar, então qualquer aviso conta como atividade
     if (!inAfk) u.lastActive = Date.now();
     const serverId = q.channel.get(u.voiceChannel)?.server_id;
-    for (const [id, other] of users) if (roleIn(other.userId, serverId)) io.to(id).emit('speaking', { id: socket.id, speaking: u.speaking });
+    for (const [id, other] of users) if (roleIn(other.userId, serverId) && !hidden(other.userId, u.userId)) io.to(id).emit('speaking', { id: socket.id, speaking: u.speaking });
   });
 
   // ---------- DJ Squadz ----------
@@ -2005,6 +2105,9 @@ io.on('connection', (socket) => {
     if (!query) return { ok: false, error: 'Diga o nome da música ou cole o link do YouTube' };
     if ((musicRooms.get(channel)?.queue.length ?? 0) >= MUSIC_QUEUE_MAX) return { ok: false, error: 'A fila está cheia' };
 
+    const list = youtubePlaylistFromText(query);
+    if (list === 'mix') return { ok: false, error: 'Mix do YouTube não dá para ler. Use uma playlist de verdade (youtube.com/playlist?list=...).' };
+    if (list) return musicPlaylistRequest(u, channel, list);
     const id = youtubeIdFromText(query);
     if (id === null) return { ok: false, error: 'Só dá para pedir com link de vídeo do YouTube' };
     const found = id ? await musicLookup(id) : await musicSearch(query);
@@ -2020,6 +2123,24 @@ io.on('connection', (socket) => {
     else musicPlay(m, track);
     musicEmit(channel, `${u.name} pediu: ${found.title}`);
     return { ok: true, title: found.title };
+  }
+
+  // playlist inteira: até 50 vídeos na fila (o limite da fila vale); a primeira toca na hora se a sala estava quieta
+  async function musicPlaylistRequest(u, channel, listId) {
+    const found = await musicPlaylist(listId);
+    if (found.error) return { ok: false, error: found.error };
+    if (me()?.voiceChannel !== channel) return { ok: false, error: 'Você saiu da sala de voz' };
+    let m = musicRooms.get(channel);
+    if (!m) musicRooms.set(channel, m = { current: null, startedAt: 0, paused: false, pausedAt: 0, queue: [] });
+    const room = MUSIC_QUEUE_MAX - m.queue.length;
+    if (room <= 0) return { ok: false, error: 'A fila está cheia' };
+    const tracks = found.tracks.slice(0, room).map((t) => ({ qid: ++musicCounter, videoId: t.videoId, title: t.title, by: u.name }));
+    if (!m.current) musicPlay(m, tracks.shift());
+    m.queue.push(...tracks);
+    const count = Math.min(found.tracks.length, room);
+    const left = found.total - count;
+    musicEmit(channel, `${u.name} pediu uma playlist: ${count} músicas${left > 0 ? ` (${left} ficaram de fora)` : ''}`);
+    return { ok: true, title: `Playlist com ${count} músicas`, count };
   }
 
   socket.on('music-request', async ({ query } = {}, cb) => {
@@ -2114,7 +2235,7 @@ io.on('connection', (socket) => {
   socket.on('signal', ({ to, data } = {}) => {
     const from = me();
     const target = users.get(to);
-    if (!from || !target || !from.voiceChannel || from.voiceChannel !== target.voiceChannel) return;
+    if (!from || !target || !from.voiceChannel || from.voiceChannel !== target.voiceChannel || hidden(from.userId, target.userId)) return;
     if (tooFast(from, 'signal', 1000, 10 * 1000)) return;
     io.to(to).emit('signal', { from: socket.id, data });
   });

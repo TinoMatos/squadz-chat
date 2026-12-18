@@ -9,7 +9,7 @@ const { spawnSync } = require('child_process');
 const path = require('path');
 
 const GRUPOS = {
-  servidor: ['null-payload.test.js', 'fuzz.test.js', 'server-social.test.js', 'server-extras.test.js', 'musica.test.js', 'sala-de-espera.test.js', 'sala-por-servidor.test.js', 'sala-convite.test.js', 'pedido-azilado.test.js', 'seguranca.test.js', 'sessao-hash.test.js', 'voz-duplicada.test.js'],
+  servidor: ['null-payload.test.js', 'fuzz.test.js', 'server-social.test.js', 'server-extras.test.js', 'musica.test.js', 'sala-de-espera.test.js', 'sala-por-servidor.test.js', 'sala-convite.test.js', 'pedido-azilado.test.js', 'seguranca.test.js', 'sessao-hash.test.js', 'voz-duplicada.test.js', 'separados.test.js'],
   ui: ['ui/ui-basico.test.js', 'ui/ui-novidades.test.js', 'ui/xss.test.js', 'ui/ui-transmissao.test.js', 'ui/ui-assistir.test.js', 'ui/ui-musica.test.js', 'ui/ui-monitor-em-pe.test.js', 'ui/ui-sala-de-espera.test.js', 'ui/ui-foto-video.test.js', 'ui/ui-recarga.test.js', 'ui/ui-iniciar-windows.test.js', 'ui/ui-voz-longa.test.js', 'ui/ui-duas-telas.test.js', 'ui/ui-ptt.test.js'],
 };
 const grupo = process.argv[2] || 'servidor';
